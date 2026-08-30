@@ -1,0 +1,79 @@
+{
+  "data": {
+    "*profile": "urn:li:fsd_profile:ACoAAExample"
+  },
+  "included": [
+    {
+      "$type": "com.linkedin.voyager.dash.identity.profile.Profile",
+      "entityUrn": "urn:li:fsd_profile:ACoAAExample",
+      "publicIdentifier": "ada-lovelace",
+      "firstName": "Ada",
+      "lastName": "Lovelace",
+      "headline": "Mathematician and computing pioneer",
+      "summary": "I work on analytical engines.",
+      "geoLocationName": "London, United Kingdom",
+      "profilePicture": {
+        "displayImageReference": {
+          "vectorImage": {
+            "rootUrl": "https://media.licdn.com/dms/image/example/",
+            "artifacts": [
+              {
+                "width": 100,
+                "height": 100,
+                "fileIdentifyingUrlPathSegment": "profile-100x100.jpg"
+              },
+              {
+                "width": 800,
+                "height": 800,
+                "fileIdentifyingUrlPathSegment": "profile-800x800.jpg"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "$type": "com.linkedin.voyager.dash.identity.profile.Position",
+      "title": "Analyst",
+      "companyName": "Babbage Engines",
+      "employmentType": "Full-time",
+      "locationName": "London",
+      "description": "Developed the first published algorithm.",
+      "timePeriod": {
+        "startDate": {"year": 1842, "month": 1},
+        "endDate": {"year": 1843, "month": 12}
+      },
+      "companyDetails": {
+        "company": {"publicIdentifier": "babbage-engines"}
+      }
+    },
+    {
+      "$type": "com.linkedin.voyager.dash.identity.profile.Education",
+      "schoolName": "University of London",
+      "degreeName": "Mathematics",
+      "fieldOfStudy": "Calculus",
+      "timePeriod": {
+        "startDate": {"year": 1830},
+        "endDate": {"year": 1835}
+      }
+    },
+    {
+      "$type": "com.linkedin.voyager.dash.identity.profile.Skill",
+      "name": "Analytical Engines",
+      "endorsementCount": 42
+    },
+    {
+      "$type": "com.linkedin.voyager.dash.identity.profile.Certification",
+      "name": "Scientific Computing",
+      "authority": "Royal Society",
+      "licenseNumber": "RS-1843",
+      "url": "https://example.com/credential",
+      "timePeriod": {"startDate": {"year": 1843}}
+    },
+    {
+      "$type": "com.linkedin.voyager.dash.identity.profile.Language",
+      "name": "English",
+      "proficiency": "NATIVE_OR_BILINGUAL"
+    }
+  ]
+}
