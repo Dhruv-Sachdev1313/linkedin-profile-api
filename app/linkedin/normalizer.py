@@ -44,12 +44,37 @@ DATE_TOKEN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 SECTION_HEADINGS = {
+    "About",
+    "Activity",
+    "Connected apps",
     "Experience",
     "Education",
+    "Featured",
     "Skills",
     "Licenses & certifications",
     "Certifications",
     "Languages",
+    "Projects",
+    "Public profile & URL",
+    "Interests",
+}
+SECTION_COUNT_PATTERN = re.compile(r"\s*\(\d+\)$")
+DURATION_ONLY_PATTERN = re.compile(
+    r"^(?:\d+\s+yrs?)(?:\s+\d+\s+mos?)?$|^\d+\s+mos?$",
+    re.IGNORECASE,
+)
+EMPLOYMENT_TYPES = {
+    "apprenticeship",
+    "contract",
+    "freelance",
+    "full time",
+    "full-time",
+    "internship",
+    "part-time",
+    "seasonal",
+    "self-employed",
+    "temporary",
+    "trainee",
 }
 
 
@@ -204,8 +229,22 @@ def _rsc_documents(payloads: Iterable[Any]) -> list[tuple[str, RscDocument]]:
             continue
         component_id = payload.get("component_id")
         records = payload.get("records")
+        record_ids = payload.get("record_ids")
         if isinstance(component_id, str) and isinstance(records, list):
-            output.append((component_id, RscDocument(records=tuple(records))))
+            output.append(
+                (
+                    component_id,
+                    RscDocument(
+                        records=tuple(records),
+                        record_ids=(
+                            tuple(record_ids)
+                            if isinstance(record_ids, list)
+                            and all(isinstance(value, str) for value in record_ids)
+                            else ()
+                        ),
+                    ),
+                )
+            )
     return output
 
 
@@ -291,15 +330,24 @@ def _rsc_about_and_top_skills(
     for component_id, document in documents:
         if not component_id.endswith("profileCardsAboveActivity"):
             continue
-        text = document.visible_text()
-        prose = [
-            value
-            for value in text
-            if len(value) >= 80
-            and not value.startswith(("You both ", "Something went wrong", "Abhinav started"))
-        ]
+        text = document.visible_text(preserve_duplicates=True)
+        try:
+            about_index = text.index("About")
+        except ValueError:
+            about_index = -1
+        about_end = next(
+            (
+                index
+                for index in range(about_index + 1, len(text))
+                if text[index] in {"Top skills", "Featured", "Activity"}
+            ),
+            len(text),
+        )
+        if about_index < 0:
+            continue
+        prose = [value for value in text[about_index + 1 : about_end] if len(value) >= 40]
         if prose:
-            about = max(prose, key=len)
+            about = "\n\n".join(prose)
         try:
             skill_index = text.index("Top skills")
         except ValueError:
@@ -363,17 +411,25 @@ def _rsc_profile_images(documents: list[tuple[str, RscDocument]]) -> list[Profil
 def _section_lines(documents: list[tuple[str, RscDocument]], headings: set[str]) -> list[list[str]]:
     output: list[list[str]] = []
     for _, document in documents:
-        text = document.visible_text()
+        text = document.visible_text(preserve_duplicates=True)
         for index, value in enumerate(text):
-            if value not in headings:
+            heading = _section_heading(value)
+            if heading not in headings:
                 continue
             end = len(text)
             for next_index in range(index + 1, len(text)):
-                if text[next_index] in SECTION_HEADINGS:
+                if _section_heading(text[next_index]) in SECTION_HEADINGS:
                     end = next_index
                     break
             output.append(text[index + 1 : end])
     return output
+
+
+def _section_heading(value: str) -> str | None:
+    normalized = SECTION_COUNT_PATTERN.sub("", value).strip()
+    if normalized == "Profile language":
+        return "Languages"
+    return normalized if normalized in SECTION_HEADINGS else None
 
 
 def _clean_section_lines(lines: list[str]) -> list[str]:
@@ -389,8 +445,7 @@ def _clean_section_lines(lines: list[str]) -> list[str]:
             or lowered in {"message", "more", "follow", "connect"}
         ):
             continue
-        if stripped not in output:
-            output.append(stripped)
+        output.append(stripped)
     return output
 
 
@@ -413,38 +468,115 @@ def _rsc_date_range(value: str) -> DateRange | None:
 
 def _looks_like_timeline(value: str) -> bool:
     normalized = value.replace("–", "-").replace("—", "-")
-    return " - " in normalized and bool(DATE_TOKEN_PATTERN.search(normalized))
+    if value.casefold().startswith(("issued ", "expires ")):
+        return False
+    if not DATE_TOKEN_PATTERN.search(normalized):
+        return False
+    return " - " in normalized or bool(
+        re.search(r"·\s*\d+\s+(?:yrs?|mos?)\b", normalized, re.IGNORECASE)
+    )
+
+
+def _looks_like_description(value: str) -> bool:
+    return value.lstrip().startswith(("-", "•"))
+
+
+def _looks_like_attachment(value: str) -> bool:
+    return value.casefold().endswith((".pdf", ".png", ".jpg", ".jpeg"))
+
+
+def _looks_like_skill_summary(value: str) -> bool:
+    return bool(re.search(r"\band \+\d+ skills$", value, re.IGNORECASE))
+
+
+def _experience_header_start(lines: list[str], timeline_index: int) -> int:
+    start = timeline_index
+    while start > 0 and timeline_index - start < 4:
+        candidate = lines[start - 1]
+        if (
+            _looks_like_timeline(candidate)
+            or _looks_like_description(candidate)
+            or _looks_like_attachment(candidate)
+            or _looks_like_skill_summary(candidate)
+        ):
+            break
+        start -= 1
+    return start
 
 
 def _rsc_experiences(documents: list[tuple[str, RscDocument]]) -> list[Experience]:
     output: list[Experience] = []
     for block in _section_lines(documents, {"Experience"}):
         lines = _clean_section_lines(block)
-        for index, value in enumerate(lines):
-            if not _looks_like_timeline(value):
+        timeline_indexes = [
+            index for index, value in enumerate(lines) if _looks_like_timeline(value)
+        ]
+        header_starts = [
+            _experience_header_start(lines, timeline_index) for timeline_index in timeline_indexes
+        ]
+        group_company: str | None = None
+        for role_index, timeline_index in enumerate(timeline_indexes):
+            header = lines[header_starts[role_index] : timeline_index]
+            if not header:
                 continue
-            preceding = [line for line in lines[max(0, index - 3) : index] if len(line) <= 180]
-            if len(preceding) < 2:
+
+            title: str | None = None
+            company_name: str | None = None
+            employment_type: str | None = None
+            if len(header) >= 4 and DURATION_ONLY_PATTERN.fullmatch(header[-3]):
+                group_company = header[-4]
+                title = header[-2]
+                employment_type = header[-1]
+                company_name = group_company
+            elif len(header) >= 3 and DURATION_ONLY_PATTERN.fullmatch(header[-2]):
+                group_company = header[-3]
+                title = header[-1]
+                company_name = group_company
+            elif len(header) >= 2 and " · " in header[-1]:
+                title = header[-2]
+                company_parts = [part.strip() for part in header[-1].split(" · ") if part.strip()]
+                company_name = company_parts[0] if company_parts else header[-1]
+                employment_type = company_parts[1] if len(company_parts) > 1 else None
+                group_company = None
+            elif group_company and len(header) >= 2 and header[-1].casefold() in EMPLOYMENT_TYPES:
+                title = header[-2]
+                company_name = group_company
+                employment_type = header[-1]
+            elif group_company:
+                title = header[-1]
+                company_name = group_company
+            elif len(header) >= 2:
+                title = header[-2]
+                company_name = header[-1]
+                group_company = None
+
+            if not title:
                 continue
-            title, company_details = preceding[-2:]
-            company_parts = [part.strip() for part in company_details.split(" · ") if part.strip()]
-            location = None
-            description = None
-            for following in lines[index + 1 : index + 4]:
-                if _looks_like_timeline(following):
-                    break
-                if len(following) > 120:
-                    description = following
-                elif location is None:
-                    location = following
+
+            content_end = (
+                header_starts[role_index + 1] if role_index + 1 < len(header_starts) else len(lines)
+            )
+            content = lines[timeline_index + 1 : content_end]
+            description_lines = [line for line in content if _looks_like_description(line)]
+            location = next(
+                (
+                    line
+                    for line in content
+                    if not _looks_like_description(line)
+                    and not _looks_like_attachment(line)
+                    and not _looks_like_skill_summary(line)
+                    and not DURATION_ONLY_PATTERN.fullmatch(line)
+                ),
+                None,
+            )
             output.append(
                 Experience(
                     title=title,
-                    company_name=company_parts[0] if company_parts else company_details,
-                    employment_type=company_parts[1] if len(company_parts) > 1 else None,
+                    company_name=company_name,
+                    employment_type=employment_type,
                     location=location,
-                    description=description,
-                    date_range=_rsc_date_range(value),
+                    description="\n".join(description_lines) or None,
+                    date_range=_rsc_date_range(lines[timeline_index]),
                 )
             )
     return _dedupe_by(
@@ -481,7 +613,14 @@ def _rsc_educations(documents: list[tuple[str, RscDocument]]) -> list[Education]
 
 def _rsc_certifications(documents: list[tuple[str, RscDocument]]) -> list[Certification]:
     output: list[Certification] = []
-    for block in _section_lines(documents, {"Licenses & certifications", "Certifications"}):
+    blocks = _section_lines(documents, {"Licenses & certifications", "Certifications"})
+    if not blocks:
+        blocks = [
+            document.visible_text(preserve_duplicates=True)
+            for _, document in documents
+            if any(value.casefold().startswith("issued ") for value in document.visible_text())
+        ]
+    for block in blocks:
         lines = _clean_section_lines(block)
         for index, value in enumerate(lines):
             if not value.casefold().startswith("issued "):
@@ -512,10 +651,27 @@ def _rsc_languages(documents: list[tuple[str, RscDocument]]) -> list[Language]:
     output: list[Language] = []
     for block in _section_lines(documents, {"Languages"}):
         lines = _clean_section_lines(block)
+        block_output: list[Language] = []
         for index, value in enumerate(lines):
             if "proficiency" not in value.casefold() or index == 0:
                 continue
-            output.append(Language(name=lines[index - 1], proficiency=value))
+            block_output.append(Language(name=lines[index - 1], proficiency=value))
+        if not block_output:
+            for value in lines:
+                if len(value) <= 80 and value.casefold() not in {"show all", "add language"}:
+                    block_output.append(Language(name=value))
+        output.extend(block_output)
+    if not output:
+        for _, document in documents:
+            lines = document.stored_text()
+            try:
+                heading_index = lines.index("Profile language")
+            except ValueError:
+                continue
+            for value in lines[heading_index + 1 : heading_index + 5]:
+                if value not in {"Public profile & URL", "English (English)"}:
+                    output.append(Language(name=value))
+                    break
     return _dedupe_by(output, lambda item: item.name.casefold())
 
 
@@ -530,6 +686,18 @@ def _rsc_skills(documents: list[tuple[str, RscDocument]]) -> list[Skill]:
                 stripped = name.strip()
                 if stripped:
                     output.append(Skill(name=stripped))
+    if not output:
+        for _, document in documents:
+            if not any(
+                value.startswith("Skills") and value.endswith("-count")
+                for value in document.all_strings()
+            ):
+                continue
+            lines = _clean_section_lines(document.visible_text(preserve_duplicates=True))
+            counts = Counter(lines)
+            output.extend(
+                Skill(name=value) for value in lines if counts[value] == 1 and len(value) <= 120
+            )
     return _dedupe_by(output, lambda item: item.name.casefold())
 
 

@@ -49,6 +49,11 @@ The initial profile response advertises the currently valid lazy-component reque
 The client discovers and replays the About, experience, education, skills, certifications,
 and language components rather than hard-coding profile-specific payloads.
 
+React Flight records are stored out of display order, so the parser retains their hexadecimal
+record IDs, resolves lazy record references, and walks the rendered component tree. This also
+preserves LinkedIn's nested company/role structure for profiles with multiple positions at the
+same employer.
+
 ## Local setup
 
 Requirements: Python 3.11+ and [uv](https://docs.astral.sh/uv/).
